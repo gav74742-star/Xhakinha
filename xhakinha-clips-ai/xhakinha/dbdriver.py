@@ -84,6 +84,25 @@ class LibsqlConn:
 
     def execute(self, sql: str, args: Iterable = ()) -> Cursor:
         args = tuple(args)
+        try:
+            return self._execute_once(sql, args)
+        except Exception as e:
+            if not _transaction_lost(e):
+                raise
+            # O Turso derrubou o stream ocioso e desfez a transação aberta: nada foi gravado.
+            # Reconecta e repete UMA vez (cada execute é uma transação própria).
+            self._reconnect()
+            return self._execute_once(sql, args)
+
+    def _reconnect(self) -> None:
+        old = self._c
+        self._c = self._connect()
+        try:
+            old.close()
+        except Exception:
+            pass
+
+    def _execute_once(self, sql: str, args: tuple) -> Cursor:
         is_read = bool(_READ.match(sql)) and not _RETURNING.search(sql)
         try:
             raw = self._run(sql, args)
@@ -135,6 +154,11 @@ class LibsqlConn:
             self._c.close()
         except Exception:
             pass
+
+
+def _transaction_lost(e: Exception) -> bool:
+    m = str(e).lower()
+    return "rolled back" in m or "stream was idle" in m or "idle for too long" in m
 
 
 def _looks_like_connection_error(e: Exception) -> bool:
