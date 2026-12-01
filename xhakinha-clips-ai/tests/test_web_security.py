@@ -176,7 +176,7 @@ def test_pwa_assets_real_and_not_empty(server):
         assert f"{w}x{h}" == ic["sizes"] and len(r.content) > 1000          # ícone NÃO vazio
     sw = requests.get(server + "/sw.js")
     assert sw.status_code == 200 and "addEventListener('fetch'" in sw.text and "/api/" in sw.text
-    assert "XHAKINHA" in requests.get(server + "/").text
+    assert "XHAKINHA" in requests.get(server + "/app").text
 
 
 def test_every_button_endpoint_exists(server, admin):

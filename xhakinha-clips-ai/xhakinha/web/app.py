@@ -30,6 +30,7 @@ from ..sources import ytdlp
 from ..storage import quick_fingerprint
 
 STATIC = Path(__file__).parent / "static"
+PUBLIC = Path(__file__).parent / "public"   # site público (início, termos, privacidade); o painel fica em /app
 HANDLE = re.compile(r"^@?[A-Za-z0-9._]{1,30}$")
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 PLATFORMS = {"youtube", "twitch", "instagram", "url"}
@@ -458,7 +459,7 @@ def create_app(s: Settings, engine: Engine | None = None, run_engine: bool = Tru
             pass
         db.put_secret("account:tiktok", acct)
         db.event("info", "accounts", "TikTok conectado")
-        return Response(status_code=302, headers={"Location": "/#config"})
+        return Response(status_code=302, headers={"Location": "/app#config"})
 
     # ---------------------------------------------------------------- upload seguro
     async def upload(request: Request):
@@ -567,12 +568,21 @@ def create_app(s: Settings, engine: Engine | None = None, run_engine: bool = Tru
     async def index(request: Request):
         return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
+    async def public_file(request: Request):
+        """Site público: /, /terms, /privacy e arquivos soltos na raiz (ícones, verificação do TikTok)."""
+        name = request.path_params.get("fname") or "index.html"
+        name = {"terms": "terms.html", "privacy": "privacy.html"}.get(name, name)
+        f = PUBLIC / name
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) or not f.is_file():
+            return Response("not found", status_code=404)
+        return FileResponse(f, headers={"Cache-Control": "public, max-age=300"})
+
     async def sw(request: Request):
         return FileResponse(STATIC / "sw.js", media_type="application/javascript", headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
 
     G = guard
     routes = [
-        Route("/", index), Route("/sw.js", sw), Route("/api/health", health),
+        Route("/", public_file), Route("/app", index), Route("/sw.js", sw), Route("/api/health", health),
         Route("/api/login", login, methods=["POST"]), Route("/api/logout", logout, methods=["POST"]), Route("/api/me", me),
         Route("/api/status", G(status)), Route("/api/control", G(control), methods=["POST"]),
         Route("/api/sources", G(sources), methods=["GET", "POST"]),
@@ -595,6 +605,7 @@ def create_app(s: Settings, engine: Engine | None = None, run_engine: bool = Tru
         Route("/api/backups/{name}", G(backup_get)),
         Route("/media/{token}.mp4", public_media),
         Mount("/static", StaticFiles(directory=STATIC), name="static"),
+        Route("/{fname}", public_file),   # só um segmento: nunca captura /api/...
     ]
 
     async def security_headers(request: Request, call_next):
