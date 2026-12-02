@@ -37,7 +37,7 @@ function render() {
     h('header', {}, h('h1', {}, 'XHAKINHA CLIPS AI'), h('span', { id: 'eng' })),
     h('main', { id: 'main' }),
     h('nav', {}, TABS.map(([k, i, n]) => h('button', { class: k === tab ? 'on' : '', onclick: () => { tab = k; location.hash = k; render(); } }, i, h('br'), n))));
-  refresh(); clearInterval(timer); timer = setInterval(() => { if (tab === 'painel' || tab === 'pubs' || tab === 'falhas') refresh(); }, 6000);
+  refresh(); clearInterval(timer); timer = setInterval(() => { if (!document.hidden && !busy && (tab === 'painel' || tab === 'pubs' || tab === 'falhas')) refresh(); }, 15000);
 }
 function renderLogin() {
   const u = h('input', { placeholder: 'usuário', autocomplete: 'username' }), p = h('input', { type: 'password', placeholder: 'senha', autocomplete: 'current-password' });
@@ -45,9 +45,11 @@ function renderLogin() {
   p.addEventListener('keydown', e => e.key === 'Enter' && go());
   $app.replaceChildren(h('div', { class: 'card login' }, h('h2', {}, 'XHAKINHA CLIPS AI'), u, p, h('button', { class: 'b', style: 'width:100%', onclick: go }, 'Entrar')));
 }
+let busy = false;
 async function refresh() {
   const m = document.getElementById('main'); if (!m) return;
-  try { const v = await ({ painel: vPainel, fontes: vFontes, clipes: vClipes, pubs: vPubs, falhas: vFalhas, config: vConfig, logs: vLogs }[tab])(); if (v) m.replaceChildren(...v); } catch (e) { if (m) m.replaceChildren(h('div', { class: 'card err' }, e.message)); }
+  busy = true;
+  try { const v = await ({ painel: vPainel, fontes: vFontes, clipes: vClipes, pubs: vPubs, falhas: vFalhas, config: vConfig, logs: vLogs }[tab])(); if (v) m.replaceChildren(...v); } catch (e) { if (m) m.replaceChildren(h('div', { class: 'card err' }, e.message)); } finally { busy = false; }
 }
 
 /* ---------------- Painel ---------------- */

@@ -7,11 +7,14 @@ import re
 import secrets
 import shutil
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import psutil
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
@@ -163,17 +166,47 @@ def create_app(s: Settings, engine: Engine | None = None, run_engine: bool = Tru
                 "public_url_https": s.public_base_url.startswith("https://"),
                 "keys": {"youtube": bool(s.youtube_api_key), "twitch": bool(s.twitch_client_id), "tiktok": bool(s.tiktok_client_key)}}
 
-    async def status(request: Request):
+    _st_cache = {"t": 0.0, "v": None}
+    _st_lock = threading.Lock()
+    _DEPS = {}
+
+    def _deps_cached() -> dict:
+        # ffmpeg/yt-dlp/whisper nao mudam durante a execucao: calcula uma vez
+        if not _DEPS:
+            _DEPS.update(deps())
+        return _DEPS
+
+    def compute_status() -> dict:
         now = time.time()
-        plats = {}
-        for p in db.get("platforms_enabled"):
+        stock = db.one("SELECT COUNT(*) n FROM clips WHERE status IN ('awaiting','scheduled','retry_wait','publish_failed') AND path IS NOT NULL")["n"]
+
+        def plat(p):
             tg = scheduler.target_for_today(db, p, s.tz, now)
             nxt = db.q("SELECT scheduled_at FROM publications WHERE platform=? AND status='scheduled' AND scheduled_at>? ORDER BY scheduled_at LIMIT 5", (p, now))
-            plats[p] = {**tg, "connected": eng.pl.pubs[p].connected(), "next": [r["scheduled_at"] for r in nxt],
-                        "stock": db.one("SELECT COUNT(*) n FROM clips WHERE status IN ('awaiting','scheduled','retry_wait','publish_failed') AND path IS NOT NULL")["n"]}
-        clip_counts = {r["status"]: r["n"] for r in db.q("SELECT status, COUNT(*) n FROM clips GROUP BY status")}
-        pub_counts = {r["status"]: r["n"] for r in db.q("SELECT status, COUNT(*) n FROM publications GROUP BY status")}
-        _, info = learning.learned_weights(db)
+            return p, {**tg, "connected": eng.pl.pubs[p].connected(), "next": [r["scheduled_at"] for r in nxt], "stock": stock}
+
+        def group(sql):
+            return {r["status"]: r["n"] for r in db.q(sql)}
+
+        enabled = db.get("platforms_enabled")
+        jobs = {
+            "clips": lambda: group("SELECT status, COUNT(*) n FROM clips GROUP BY status"),
+            "pubs": lambda: group("SELECT status, COUNT(*) n FROM publications GROUP BY status"),
+            "contents": lambda: group("SELECT status, COUNT(*) n FROM contents GROUP BY status"),
+            "learning": lambda: learning.learned_weights(db)[1],
+            "archive": archive_stats,
+            "engine": lambda: db.get("engine_state"),
+            "targets": lambda: {k: db.get(k) for k in ("daily_min", "daily_normal", "daily_max")},
+            "queue": lambda: eng.q.counts(),
+            "quota": lambda: __import__("xhakinha.sources.quota", fromlist=["Quota"]).Quota(db, "youtube", s.youtube_daily_quota).used(),
+        }
+        for p in enabled:
+            jobs["plat:" + p] = (lambda p=p: plat(p))
+        # consultas independentes em paralelo (cada thread tem sua conexao): a latencia do Turso deixa de somar
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            futs = {k: ex.submit(f) for k, f in jobs.items()}
+            res = {k: f.result() for k, f in futs.items()}
+        plats = dict(res["plat:" + p] for p in enabled)
         try:
             vm = psutil.virtual_memory()
             mem = {"percent": vm.percent, "available": vm.available}
@@ -183,15 +216,26 @@ def create_app(s: Settings, engine: Engine | None = None, run_engine: bool = Tru
             cpu = psutil.cpu_percent(interval=None)
         except (OSError, psutil.Error):
             cpu = None
-        return J({"version": __version__, "now": now, "tz": s.timezone, "engine": db.get("engine_state"),
-                  "workers": {"target": eng.target_workers, "max": s.max_workers, "busy": list(eng.busy.values())},
-                  "queue": eng.q.counts(), "platforms": plats, "clips": clip_counts, "publications": pub_counts,
-                  "storage": eng.st.usage(), "cpu": cpu, "mem": mem,
-                  "deps": deps(), "learning": info,
-                  "quota_youtube": {"used": __import__("xhakinha.sources.quota", fromlist=["Quota"]).Quota(db, "youtube", s.youtube_daily_quota).used(), "limit": s.youtube_daily_quota},
-                  "contents": {r["status"]: r["n"] for r in db.q("SELECT status, COUNT(*) n FROM contents GROUP BY status")},
-                  "archive": archive_stats(), "failed_jobs": eng.q.counts()["dead"],
-                  "settings_targets": {k: db.get(k) for k in ("daily_min", "daily_normal", "daily_max")}})
+        qc = res["queue"]
+        return {"version": __version__, "now": now, "tz": s.timezone, "engine": res["engine"],
+                "workers": {"target": eng.target_workers, "max": s.max_workers, "busy": list(eng.busy.values())},
+                "queue": qc, "platforms": plats, "clips": res["clips"], "publications": res["pubs"],
+                "storage": eng.st.usage(), "cpu": cpu, "mem": mem,
+                "deps": _deps_cached(), "learning": res["learning"],
+                "quota_youtube": {"used": res["quota"], "limit": s.youtube_daily_quota},
+                "contents": res["contents"], "archive": res["archive"], "failed_jobs": qc["dead"],
+                "settings_targets": res["targets"]}
+
+    def status_cached(ttl: float = 5.0) -> dict:
+        with _st_lock:  # uma consulta por vez; quem chega junto reaproveita o resultado
+            if _st_cache["v"] is not None and time.time() - _st_cache["t"] < ttl:
+                return _st_cache["v"]
+            v = compute_status()
+            _st_cache.update(t=time.time(), v=v)
+            return v
+
+    async def status(request: Request):
+        return J(await run_in_threadpool(status_cached))
 
     def archive_stats() -> dict:
         r = lambda sql, a=(): db.one(sql, a)["n"]
@@ -207,6 +251,7 @@ def create_app(s: Settings, engine: Engine | None = None, run_engine: bool = Tru
         if a not in m:
             raise ValueError("ação inválida")
         db.set("engine_state", m[a])
+        _st_cache["v"] = None
         db.event("info", "control", f"Motor: {m[a]}")
         return J({"engine": m[a]})
 
