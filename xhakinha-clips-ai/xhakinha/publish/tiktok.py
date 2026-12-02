@@ -4,6 +4,7 @@ Não marca 'published' sem status PUBLISH_COMPLETE. Salva o ID público SOMENTE 
 `publicaly_available_post_id` (grafia oficial). Apps não auditados: conteúdo restrito a privado (SELF_ONLY)."""
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 from urllib.parse import urlencode
@@ -160,7 +161,14 @@ class TikTokPublisher(Publisher):
             return None
 
 
+# Escopos pedidos no login. Têm que ser EXATAMENTE os habilitados no app do TikTok
+# (Login Kit + Content Posting API). "video.list" é de outro produto (Display API) e,
+# se não estiver habilitado, o TikTok recusa o login inteiro com erro de "scope".
+DEFAULT_SCOPES = "user.info.basic,video.publish,video.upload"
+
+
 def authorize_url(client_key: str, redirect_uri: str, state: str, base: str) -> str:
-    q = urlencode({"client_key": client_key, "scope": "user.info.basic,video.publish,video.upload,video.list",
+    scope = (os.environ.get("TIKTOK_SCOPES") or DEFAULT_SCOPES).replace(" ", "")
+    q = urlencode({"client_key": client_key, "scope": scope,
                    "response_type": "code", "redirect_uri": redirect_uri, "state": state})
     return f"{base}?{q}"
