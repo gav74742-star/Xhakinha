@@ -29,7 +29,7 @@ const stc = s => ({ published: 'ok', processed: 'ok', awaiting: '', scheduled: '
 function toast(m, bad) { const t = h('div', { class: 'card', style: 'position:fixed;top:60px;left:12px;right:12px;z-index:20;border-color:' + (bad ? '#ff5c6c' : '#2ecc8f') }, m); document.body.append(t); setTimeout(() => t.remove(), 3500); }
 async function act(fn, ok) { try { await fn(); if (ok) toast(ok); refresh(); } catch (e) { toast(e.message, true); } }
 
-const TABS = [['painel', '📊', 'Painel'], ['fontes', '🔌', 'Fontes'], ['clipes', '🎬', 'Clipes'], ['pubs', '🚀', 'Posts'], ['falhas', '⚠️', 'Falhas'], ['config', '⚙️', 'Config'], ['logs', '📜', 'Logs']];
+const TABS = [['painel', '📊', 'Painel'], ['fontes', '🔌', 'Fontes'], ['clipes', '🎬', 'Clipes'], ['pubs', '🚀', 'Posts'], ['falhas', '⚠️', 'Falhas'], ['rostos', '🧑', 'Rostos'], ['config', '⚙️', 'Config'], ['logs', '📜', 'Logs']];
 
 function render() {
   if (!me) return renderLogin();
@@ -49,7 +49,7 @@ let busy = false;
 async function refresh() {
   const m = document.getElementById('main'); if (!m) return;
   busy = true;
-  try { const v = await ({ painel: vPainel, fontes: vFontes, clipes: vClipes, pubs: vPubs, falhas: vFalhas, config: vConfig, logs: vLogs }[tab])(); if (v) m.replaceChildren(...v); } catch (e) { if (m) m.replaceChildren(h('div', { class: 'card err' }, e.message)); } finally { busy = false; }
+  try { const v = await ({ painel: vPainel, fontes: vFontes, clipes: vClipes, pubs: vPubs, falhas: vFalhas, rostos: vRostos, config: vConfig, logs: vLogs }[tab])(); if (v) m.replaceChildren(...v); } catch (e) { if (m) m.replaceChildren(h('div', { class: 'card err' }, e.message)); } finally { busy = false; }
 }
 
 /* ---------------- Painel ---------------- */
@@ -113,6 +113,46 @@ async function vFontes() {
     h('p', { class: 'muted' }, `${r.ref} · a cada ${r.interval_s}s · último ok: ${fmtT(r.last_ok)} · ${r.contents} conteúdos · acervo ${r.archive_scanned ? 'varrido' : 'pendente'}`), r.last_error ? h('p', { class: 'err' }, r.last_error) : null,
     h('div', { class: 'row' }, h('button', { class: 'b sec', onclick: () => act(async () => { const t = await api(`/api/sources/${r.id}/test`, { method: 'POST' }); toast((t.ok ? '✅ ' : '❌ ') + t.detail, !t.ok); }) }, 'Testar conexão'),
       h('button', { class: 'b sec', onclick: () => act(() => api(`/api/sources/${r.id}`, { method: 'PATCH', body: { enabled: !r.enabled } })) }, r.enabled ? 'Desativar' : 'Ativar'))))];
+}
+
+/* ---------------- Rostos (reconhecimento facial com autorização) ---------------- */
+async function faceForm(path, fd, ok, method) {
+  const r = await fetch(path, { method: method || 'POST', credentials: 'same-origin', headers: { ...H }, body: fd });
+  let j = null; try { j = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
+  toast(ok); refresh();
+}
+async function vRostos() {
+  const [rows, srcs] = await Promise.all([api('/api/faces'), api('/api/sources')]);
+  const name = h('input', { placeholder: 'Nome da pessoa (ex.: Fulano)' });
+  const scope = h('input', { placeholder: 'Finalidade e canais autorizados (mín. 12 letras)' });
+  const ev = h('input', { placeholder: 'Referência da autorização (mensagem, contrato…)' });
+  const exp = h('input', { type: 'date' });
+  const photo = h('input', { type: 'file', accept: 'image/*' });
+  const c1 = h('input', { type: 'checkbox' }), c2 = h('input', { type: 'checkbox' });
+  const boxes = srcs.map(s => [h('input', { type: 'checkbox', value: s.id }), s]);
+  const send = () => act(() => {
+    const fd = new FormData();
+    fd.append('name', name.value); fd.append('scope', scope.value); fd.append('evidence', ev.value); fd.append('expires', exp.value);
+    if (c1.checked) fd.append('consent_confirmed', '1');
+    if (c2.checked) fd.append('sources_confirmed', '1');
+    boxes.filter(([b]) => b.checked).forEach(([b]) => fd.append('source_ids', b.value));
+    if (photo.files[0]) fd.append('photo', photo.files[0]);
+    return faceForm('/api/faces', fd, 'Rosto cadastrado');
+  });
+  return [h('div', { class: 'card' }, h('h3', {}, 'Cadastrar rosto'),
+    h('p', { class: 'muted' }, 'Use uma foto nítida, só com a pessoa. A foto não é guardada: fica só a assinatura facial, criptografada. Só cadastre quem autorizou.'),
+    name, scope, ev, h('label', {}, 'Validade da autorização (opcional)'), exp, h('label', {}, 'Foto de referência (até 5 MB)'), photo,
+    h('label', {}, 'Fontes onde esta pessoa pode ser reconhecida'),
+    ...boxes.map(([b, s]) => h('label', { class: 'ck' }, b, `${s.name} (${s.platform})`)),
+    h('label', { class: 'ck' }, c1, 'Existe autorização expressa da pessoa para uso biométrico'),
+    h('label', { class: 'ck' }, c2, 'A autorização cobre as fontes marcadas'),
+    h('button', { class: 'b', onclick: send }, 'Cadastrar rosto')),
+  ...rows.map(r => h('div', { class: 'card' }, h('b', {}, r.name), ' ', pill(r.active ? 'ativo' : (r.revoked_at ? 'revogado' : 'vencido'), r.active ? 'ok' : 'warn'),
+    h('p', { class: 'muted' }, `${r.reference_count} foto(s) · fontes: ${r.source_ids.join(', ') || '—'} · por ${r.consent_by} em ${fmtT(r.consent_recorded)}`),
+    r.active ? h('div', { class: 'row' },
+      h('button', { class: 'b sec', onclick: () => { const i = h('input', { type: 'file', accept: 'image/*' }); i.onchange = () => act(() => { const fd = new FormData(); fd.append('photo', i.files[0]); fd.append('same_person_confirmed', '1'); return faceForm(`/api/faces/${r.id}/references`, fd, 'Foto adicionada'); }); i.click(); } }, 'Adicionar foto'),
+      h('button', { class: 'b sec', onclick: () => confirm('Revogar este rosto? O reconhecimento para.') && act(() => faceForm(`/api/faces/${r.id}`, null, 'Revogado', 'DELETE')) }, 'Revogar')) : null))];
 }
 
 /* ---------------- Clipes / Posts / Falhas ---------------- */
