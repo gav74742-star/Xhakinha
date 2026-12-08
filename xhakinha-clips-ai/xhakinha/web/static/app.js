@@ -55,7 +55,7 @@ async function refresh() {
 /* ---------------- Painel ---------------- */
 let rtTimer = null;
 async function vPainel() {
-  const s = await api('/api/status'), st = s.storage, eng = document.getElementById('eng');
+  const [s, gpu] = await Promise.all([api('/api/status'), api('/api/gpu').catch(e => ({ error: e.message }))]), st = s.storage, eng = document.getElementById('eng');
   if (eng) eng.replaceChildren(pill(s.engine === 'running' ? '● rodando' : s.engine === 'paused' ? '⏸ pausado' : '■ parado', s.engine === 'running' ? 'ok' : 'warn'));
   const d = s.deps, warn = [];
   if (!d.ffmpeg) warn.push('FFmpeg ausente'); if (!d.yt_dlp.ok) warn.push('yt-dlp: ' + (d.yt_dlp.error || 'indisponível'));
@@ -67,6 +67,11 @@ async function vPainel() {
   const cards = [
     h('div', { class: 'card' }, h('div', { class: 'row' },
       ...['start', 'pause', 'resume', 'stop'].map(a => h('button', { class: 'b sec', onclick: () => act(() => api('/api/control', { method: 'POST', body: { action: a } }), 'OK') }, { start: '▶ Iniciar', pause: '⏸ Pausar', resume: '⏯ Retomar', stop: '■ Parar' }[a])))),
+    h('div', { class: 'card' }, h('h3', {}, 'Processamento (GPU / Kaggle) ', gpu.configured === false ? pill('não configurado', 'warn') : gpu.error ? pill('sem resposta', 'bad') : pill(gpu.launch_enabled ? 'LIGADO' : 'desligado', gpu.launch_enabled ? 'ok' : 'warn')),
+      gpu.configured === false ? h('p', { class: 'muted' }, 'Defina XH_COORD_URL e XH_ADMIN_TOKEN no Render.') : gpu.error ? h('p', { class: 'err' }, gpu.error) : [
+        h('p', { class: 'muted' }, `Tarefas de GPU na fila: ${gpu.queued_gpu} · sessão Kaggle ativa: ${gpu.kaggle_active ? 'sim' : 'não'}`),
+        h('p', { class: 'muted' }, gpu.launch_enabled ? 'Ligado: o iniciador automático pode abrir o Kaggle (até ~30 min) quando houver trabalho na fila. Gasta cota de GPU.' : 'Desligado: nada inicia e nenhuma cota de GPU é gasta.'),
+        h('button', { class: 'b big', onclick: () => { if (!gpu.launch_enabled && !confirm('Ligar o processamento? O Kaggle poderá iniciar sozinho e gastar a cota semanal de GPU.')) return; act(() => api('/api/gpu', { method: 'POST', body: { enabled: !gpu.launch_enabled } }), gpu.launch_enabled ? 'Desligado' : 'Ligado'); } }, gpu.launch_enabled ? '■ DESLIGAR processamento' : '▶ LIGAR processamento')]),
     h('div', { class: 'card' }, h('button', { class: 'b big', id: 'rtbtn', onclick: startRT }, 'TESTAR PROCESSAMENTO REAL'), h('p', { class: 'muted' }, 'Pega 1 vídeo real da sua fonte autorizada, gera 1 clipe e envia de verdade (TikTok em modo privado; Instagram só após sua confirmação).'), rt),
     warn.length ? h('div', { class: 'card' }, h('h3', {}, 'Atenção'), warn.map(w => h('p', { class: 'err' }, '• ' + w))) : null,
     ...Object.entries(s.platforms).map(([p, t]) => h('div', { class: 'card' }, h('h3', {}, p + ' — hoje ', pill(t.connected ? 'conectado' : 'NÃO conectado', t.connected ? 'ok' : 'bad')),

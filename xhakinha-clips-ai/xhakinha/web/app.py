@@ -25,6 +25,7 @@ from ..config import Settings, redact
 from ..db import DEFAULT_SETTINGS
 from ..engine import Engine
 from ..faces_web import build_face_routes
+from . import gpu_gate
 from ..media import probe
 from ..publish.base import verify_media_token
 from ..publish.tiktok import authorize_url
@@ -263,6 +264,16 @@ def create_app(s: Settings, engine: Engine | None = None, run_engine: bool = Tru
         _st_cache["v"] = None
         db.event("info", "control", f"Motor: {m[a]}")
         return J({"engine": m[a]})
+
+    async def gpu(request: Request):
+        if request.method == "POST":
+            en = (await body(request)).get("enabled")
+            if not isinstance(en, bool):
+                raise ValueError("enabled deve ser true ou false")
+            st = await run_in_threadpool(gpu_gate.set_enabled, en)
+            db.event("info", "gpu", "Processamento GPU " + ("LIGADO" if en else "DESLIGADO") + " pelo painel")
+            return J(st)
+        return J(await run_in_threadpool(gpu_gate.get_state))
 
     # ---------------------------------------------------------------- fontes
     async def sources(request: Request):
@@ -638,7 +649,7 @@ def create_app(s: Settings, engine: Engine | None = None, run_engine: bool = Tru
     routes = [
         Route("/", public_file), Route("/app", index), Route("/sw.js", sw), Route("/api/health", health),
         Route("/api/login", login, methods=["POST"]), Route("/api/logout", logout, methods=["POST"]), Route("/api/me", me),
-        Route("/api/status", G(status)), Route("/api/control", G(control), methods=["POST"]),
+        Route("/api/status", G(status)), Route("/api/control", G(control), methods=["POST"]), Route("/api/gpu", G(gpu), methods=["GET", "POST"]),
         Route("/api/sources", G(sources), methods=["GET", "POST"]),
         Route("/api/sources/{sid:int}", G(source_item), methods=["PATCH", "DELETE"]),
         Route("/api/sources/{sid:int}/test", G(source_test), methods=["POST"]),
